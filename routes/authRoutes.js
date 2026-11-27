@@ -1,6 +1,6 @@
 
 import express from "express";
-import { getMe, login, logout, register,  verifyEmailOtp ,updateProfile,changePassword,resendOtp,forgotPassword,resetPassword} from "../controllers/authController.js";
+import { getMe, googleLogin, login, logout, register,  verifyEmailOtp ,updateProfile,changePassword,resendOtp,forgotPassword,resetPassword} from "../controllers/authController.js";
 import authMiddleware from "../middlewere/authMiddleware.js";
 import adminMiddleware from "../middlewere/adminMiddleware.js";
 import { adminDashboard } from "../controllers/adminController.js";
@@ -8,6 +8,7 @@ const router = express.Router();
 
 router.post("/register", register);
 router.post("/login",login);
+router.post("/google", googleLogin);
 router.post("/logout",logout)
 
 router.post("/verify-otp", verifyEmailOtp);

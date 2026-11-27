@@ -2,11 +2,39 @@ import User from "../models/User.js";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import crypto from "crypto";
+import { OAuth2Client } from "google-auth-library";
 import {
     sendEmail as sendGmailEmail,
     sendRegistrationEmail
 } from "../services/sendEmail.js";
 
+const issueAuthCookie = (res, user) => {
+    if (!process.env.JWT_SECRET) {
+        throw new Error("JWT_SECRET is missing in .env");
+    }
+
+    const token = jwt.sign(
+        { userId: user._id.toString() },
+        process.env.JWT_SECRET,
+        { expiresIn: "1d" }
+    );
+
+    res.cookie("token", token, {
+        httpOnly: true,
+        secure: true,
+        sameSite: "none",
+        path: "/",
+        maxAge: 24 * 60 * 60 * 1000
+    });
+};
+
+const getLoginUser = (user) => ({
+    id: user._id,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    email: user.email,
+    role: user.role
+});
 
 // Generate a secure 6-digit OTP
 const generateOtp = () => {
@@ -281,6 +309,13 @@ export const login = async (req, res) => {
             });
         }
 
+        if (!user.password) {
+            return res.status(401).json({
+                success: false,
+                message: "This account uses Google login. Please continue with Google."
+            });
+        }
+
         const isPasswordCorrect = await bcrypt.compare(
             password,
             user.password
@@ -300,39 +335,141 @@ export const login = async (req, res) => {
             });
         }
 
-        if (!process.env.JWT_SECRET) {
-            throw new Error("JWT_SECRET is missing in .env");
-        }
-
-        const token = jwt.sign(
-            { userId: user._id.toString() },
-            process.env.JWT_SECRET,
-            { expiresIn: "1d" }
-        );
-
-        res.cookie("token", token, {
-            httpOnly: true,
-            secure: true,
-            sameSite: "none",
-            path: "/",
-            maxAge: 24 * 60 * 60 * 1000
-        });
+        issueAuthCookie(res, user);
 
         return res.status(200).json({
             success: true,
             message: "Login successful",
-            user: {
-                id: user._id,
-                firstName: user.firstName,
-                lastName: user.lastName,
-                email: user.email,
-                role: user.role
-            }
+            user: getLoginUser(user)
         });
 
     } catch (error) {
         console.error("Login error:", error.message);
 
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error"
+        });
+    }
+};
+
+export const googleLogin = async (req, res) => {
+    const idToken = req.body?.idToken;
+
+    if (typeof idToken !== "string" || !idToken.trim()) {
+        return res.status(400).json({
+            success: false,
+            message: "Google ID token is required"
+        });
+    }
+
+    const googleClientId = process.env.GOOGLE_CLIENT_ID;
+
+    if (!googleClientId) {
+        console.error("Google login error: GOOGLE_CLIENT_ID is missing");
+        return res.status(500).json({
+            success: false,
+            message: "Google authentication is not configured"
+        });
+    }
+
+    try {
+        const googleClient = new OAuth2Client(googleClientId);
+        let ticket;
+
+        try {
+            ticket = await googleClient.verifyIdToken({
+                idToken: idToken.trim(),
+                audience: googleClientId
+            });
+        } catch (error) {
+            console.warn("Google ID token verification failed:", error.message);
+            return res.status(401).json({
+                success: false,
+                message: "Invalid or expired Google ID token"
+            });
+        }
+
+        const payload = ticket.getPayload();
+
+        if (
+            !payload ||
+            payload.email_verified !== true ||
+            typeof payload.sub !== "string" ||
+            !payload.sub.trim() ||
+            typeof payload.email !== "string" ||
+            !payload.email.trim()
+        ) {
+            return res.status(401).json({
+                success: false,
+                message: "A Google account with a verified email is required"
+            });
+        }
+
+        const email = payload.email.trim().toLowerCase();
+        let user = await User.findOne({ googleId: payload.sub });
+
+        if (!user) {
+            const existingEmailUser = await User.findOne({ email });
+
+            if (existingEmailUser) {
+                if (existingEmailUser.googleId !== payload.sub) {
+                    return res.status(409).json({
+                        success: false,
+                        message: "An account with this email already exists. Please sign in using its existing method."
+                    });
+                }
+
+                user = existingEmailUser;
+            } else {
+                const nameParts =
+                    payload.name?.trim().split(/\s+/).filter(Boolean) || [];
+                user = new User({
+                    firstName:
+                        payload.given_name?.trim() || nameParts[0] || "Google",
+                    lastName:
+                        payload.family_name?.trim() ||
+                        nameParts.slice(1).join(" ") ||
+                        "User",
+                    email,
+                    googleId: payload.sub,
+                    profilePhoto:
+                        typeof payload.picture === "string" ? payload.picture : "",
+                    isVerified: true
+                });
+
+                try {
+                    await user.save();
+                } catch (error) {
+                    if (error.code !== 11000) {
+                        throw error;
+                    }
+
+                    const concurrentlyCreatedUser = await User.findOne({
+                        googleId: payload.sub
+                    });
+
+                    if (!concurrentlyCreatedUser) {
+                        return res.status(409).json({
+                            success: false,
+                            message: "An account with this email already exists. Please sign in using its existing method."
+                        });
+                    }
+
+                    user = concurrentlyCreatedUser;
+                }
+            }
+        }
+
+        issueAuthCookie(res, user);
+
+        return res.status(200).json({
+            success: true,
+            message: "Login successful",
+            user: getLoginUser(user)
+        });
+    } catch (error) {
+        console.error("Google login error:", error.message);
         return res.status(500).json({
             success: false,
             message: "Internal server error"
@@ -348,7 +485,7 @@ export const login = async (req, res) => {
 export const getMe = async (req, res) => {
     try {
         const user = await User.findById(req.userId)
-            .select("-password -emailOtp -emailOtpExpires");
+            .select("-password -googleId -emailOtp -emailOtpExpires");
 
         if (!user) {
             return res.status(404).json({
@@ -483,6 +620,13 @@ export const changePassword = async (req, res) => {
             return res.status(404).json({
                 success: false,
                 message: "User not found"
+            });
+        }
+
+        if (!user.password) {
+            return res.status(400).json({
+                success: false,
+                message: "This Google account does not have a password set"
             });
         }
 
