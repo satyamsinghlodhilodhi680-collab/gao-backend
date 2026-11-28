@@ -30,6 +30,10 @@ app.use(
             if (!origin || allowedOrigins.includes(origin)) {
                 callback(null, true);
             } else {
+                console.warn("CORS origin rejected", {
+                    origin,
+                    matchesAllowlist: allowedOrigins.includes(origin)
+                });
                 callback(new Error("Not allowed by CORS"));
             }
         },
