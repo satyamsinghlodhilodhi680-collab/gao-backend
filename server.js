@@ -22,7 +22,8 @@ const app = express();
 const allowedOrigins = [
     "http://localhost:5173",
     "https://gao-frontend.vercel.app",
-    "https://gao-frontend-nc529mb0z-portfolio-cc54.vercel.app"
+    "https://gao-frontend-git-main-portfolio-cc54.vercel.app",
+    "https://gao-frontend-16gsz39pq-portfolio-cc54.vercel.app"
 ];
 
 app.use(
